@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sığar mı?</title>
+<style>
+  body { margin:0; font-family:system-ui,sans-serif; background:#f4f1ec; color:#222; }
+  main { padding:24px; max-width:420px; margin:auto; }
+  label { display:block; margin:14px 0 4px; font-weight:600; }
+  input { width:100%; box-sizing:border-box; font-size:20px; padding:12px; border:1px solid #bbb; border-radius:10px; }
+  button { font-size:18px; padding:14px; border:0; border-radius:12px; background:#1f6f5c; color:#fff; }
+  #hazir { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  #hazir button { font-size:15px; padding:10px; }
+  #basla { width:100%; margin-top:20px; }
+  #mesaj { margin-top:14px; line-height:1.4; }
+  #ar { display:none; position:fixed; inset:0; }
+  #ipucu { position:absolute; top:40px; left:16px; right:16px; padding:12px; border-radius:12px; background:rgba(0,0,0,.6); color:#fff; text-align:center; }
+  #dugmeler { position:absolute; bottom:40px; left:16px; right:16px; display:flex; gap:8px; }
+  #dugmeler button { flex:1; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<main>
+  <h1>Sığar mı?</h1>
+  <p>Ürünün ölçülerini santimetre olarak yaz, odanda gerçek boyutunda gör.</p>
+  <div id="hazir">
+    <button data-olcu="220,95,85">Üçlü koltuk</button>
+    <button data-olcu="80,85,90">Berjer</button>
+    <button data-olcu="123,8,71">55" TV</button>
+    <button data-olcu="50,50,50">Deneme kutusu</button>
+  </div>
+  <label for="en">En (genişlik)</label>
+  <input id="en" type="number" inputmode="numeric" value="220" min="1" max="1000">
+  <label for="derinlik">Derinlik</label>
+  <input id="derinlik" type="number" inputmode="numeric" value="95" min="1" max="1000">
+  <label for="boy">Yükseklik</label>
+  <input id="boy" type="number" inputmode="numeric" value="85" min="1" max="1000">
+  <button id="basla">Odamda gör</button>
+  <p id="mesaj"></p>
+  <small>Sürüm 2</small>
+</main>
+
+<div id="ar">
+  <div id="ipucu">Telefonu yavaşça zeminde gezdir</div>
+  <div id="dugmeler">
+    <button id="dondur">Döndür</button>
+    <button id="sil">Kaldır</button>
+    <button id="cik">Çık</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+
+const $ = id => document.getElementById(id);
+
+const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(1);
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setFramebufferScaleFactor(0.6);
+renderer.xr.setReferenceSpaceType('local');
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera();
+
+const halka = new THREE.Mesh(
+  new THREE.RingGeometry(0.07, 0.09, 32).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0xffffff })
+);
+halka.matrixAutoUpdate = false;
+halka.visible = false;
+scene.add(halka);
+
+let kutu = null;
+let session = null;
+let hitSource = null;
+let zemin = false;
+let kare = 0;
+
+function kutuSil() {
+  if (!kutu) return;
+  scene.remove(kutu);
+  kutu = null;
+}
+
+function kutuYap(w, h, d) {
+  const grup = new THREE.Group();
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const govde = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    color: 0x2fa98c, transparent: true, opacity: 0.25, depthWrite: false
+  }));
+  const kenar = new THREE.LineSegments(new THREE.EdgesGeometry(geo),
+    new THREE.LineBasicMaterial({ color: 0xffffff }));
+  govde.position.y = kenar.position.y = h / 2;
+  grup.add(govde, kenar);
+  return grup;
+}
+
+function yerlestir() {
+  if (!zemin) return;
+  const olcu = ['en', 'boy', 'derinlik'].map(id => Number($(id).value) / 100);
+  const aci = kutu ? kutu.rotation.y : null;
+  kutuSil();
+  kutu = kutuYap(...olcu);
+  kutu.position.setFromMatrixPosition(halka.matrix);
+  const goz = new THREE.Vector3().setFromMatrixPosition(renderer.xr.getCamera().matrixWorld);
+  kutu.rotation.y = aci ?? Math.atan2(goz.x - kutu.position.x, goz.z - kutu.position.z);
+  scene.add(kutu);
+  halka.visible = false;
+  $('ipucu').textContent = 'Etrafında dolaş. Taşımak için başka yere dokun.';
+}
+
+async function basla() {
+  if (['en', 'boy', 'derinlik'].some(id => !(Number($(id).value) > 0))) {
+    $('mesaj').textContent = 'Üç ölçüyü de yaz.';
+    return;
+  }
+  if (!navigator.xr) {
+    $('mesaj').textContent = 'Bu tarayıcı AR desteklemiyor. Sayfayı Chrome ile, https adresinden aç.';
+    return;
+  }
+  try {
+    session = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['hit-test', 'dom-overlay'],
+      domOverlay: { root: $('ar') }
+    });
+    $('ar').style.display = 'block';
+    session.addEventListener('end', () => {
+      $('ar').style.display = 'none';
+      $('ipucu').textContent = 'Telefonu yavaşça zeminde gezdir';
+      halka.visible = false;
+      zemin = false;
+      hitSource = null;
+      session = null;
+      kutuSil();
+    });
+    session.addEventListener('select', yerlestir);
+    await renderer.xr.setSession(session);
+    const viewer = await session.requestReferenceSpace('viewer');
+    hitSource = await session.requestHitTestSource({ space: viewer });
+    renderer.setAnimationLoop((zaman, frame) => {
+      // zemin aramasını kutu yerleşince seyrekleştir
+      if (frame && hitSource && (!kutu || kare++ % 6 === 0)) {
+        const sonuc = frame.getHitTestResults(hitSource)[0];
+        zemin = !!sonuc;
+        halka.visible = zemin && !kutu;
+        if (sonuc) {
+          halka.matrix.fromArray(sonuc.getPose(renderer.xr.getReferenceSpace()).transform.matrix);
+          if (!kutu) $('ipucu').textContent = 'Halka zemindeyken ekrana dokun';
+        }
+      }
+      renderer.render(scene, camera);
+    });
+  } catch (hata) {
+    $('mesaj').textContent = 'AR açılamadı: ' + hata.message;
+    if (session) session.end();
+  }
+}
+
+$('basla').addEventListener('click', basla);
+document.querySelectorAll('#hazir button').forEach(b => b.addEventListener('click', () => {
+  const [en, derinlik, boy] = b.dataset.olcu.split(',');
+  $('en').value = en; $('derinlik').value = derinlik; $('boy').value = boy;
+}));
+$('dugmeler').addEventListener('beforexrselect', e => e.preventDefault());
+$('dondur').addEventListener('click', () => { if (kutu) kutu.rotation.y += Math.PI / 12; });
+$('sil').addEventListener('click', kutuSil);
+$('cik').addEventListener('click', () => session && session.end());
+</script>
+</body>
+</html>
