@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Odam</title>
+<style>
+  body { margin:0; font-family:system-ui,sans-serif; background:#f4f1ec; color:#222; }
+  main { padding:20px; max-width:420px; margin:auto; }
+  [hidden] { display:none !important; }
+  input { width:100%; box-sizing:border-box; font-size:18px; padding:10px; border:1px solid #bbb; border-radius:10px; }
+  button { font-size:17px; padding:13px; border:0; border-radius:12px; background:#1f6f5c; color:#fff; }
+  main > button { width:100%; margin-top:10px; }
+  label { display:block; margin:12px 0 4px; font-weight:600; }
+  #gorunum { height:55vh; margin:0 -20px; touch-action:none; }
+  #ar { position:fixed; inset:0; }
+  #ipucu { position:absolute; top:40px; left:16px; right:16px; padding:12px; border-radius:12px; background:rgba(0,0,0,.65); color:#fff; text-align:center; }
+  #dugmeler { position:absolute; bottom:40px; left:16px; right:16px; display:flex; gap:8px; }
+  #dugmeler button { flex:1; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<main id="giris">
+  <h1>Odam</h1>
+  <p>Kamerayı aç, zemindeki köşelere <b>sırayla</b> dokun. Işık açık olsun.</p>
+  <button id="olc">Kamerayla ölç</button>
+  <button id="ac" hidden>Kayıtlı odamı aç</button>
+  <label for="gen">Ya da elle gir: genişlik (cm)</label>
+  <input id="gen" type="number" inputmode="numeric" value="350">
+  <label for="uz">Uzunluk (cm)</label>
+  <input id="uz" type="number" inputmode="numeric" value="420">
+  <button id="elle">Odayı oluştur</button>
+  <p id="mesaj"></p>
+</main>
+
+<main id="oda" hidden>
+  <h2 id="alan"></h2>
+  <div id="gorunum"></div>
+  <p>Parmağınla çevir, iki parmakla yaklaştır. Yanlış ölçüyü aşağıdan düzelt (cm).</p>
+  <label for="tavan">Tavan yüksekliği</label>
+  <input id="tavan" type="number" inputmode="numeric">
+  <div id="duvarlar"></div>
+  <button id="kaydet">Odayı kaydet</button>
+  <button id="yeni">Baştan başla</button>
+  <p id="durum"></p>
+</main>
+
+<div id="ar" hidden>
+  <div id="ipucu"></div>
+  <div id="dugmeler">
+    <button id="geri">Geri al</button>
+    <button id="bitir">Bitir</button>
+    <button id="cik">Çık</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const $ = id => document.getElementById(id);
+const ANAHTAR = 'odam';
+
+// Köşeler zemin düzleminde, metre cinsinden: {x, z}
+let koseler = [];
+let tavan = 2.6;
+
+const uzunluk = (a, b) => Math.hypot(b.x - a.x, b.z - a.z);
+const cm = m => Math.round(m * 100);
+const alan = p => Math.abs(p.reduce((t, a, i) => {
+  const b = p[(i + 1) % p.length];
+  return t + a.x * b.z - b.x * a.z;
+}, 0)) / 2;
+
+function kesisiyor(p) {
+  const yon = (a, b, c) => Math.sign((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x));
+  const n = p.length;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const a = p[i], b = p[i + 1], c = p[j], d = p[(j + 1) % n];
+      if (yon(a, b, c) * yon(a, b, d) < 0 && yon(c, d, a) * yon(c, d, b) < 0) return true;
+    }
+  }
+  return false;
+}
+
+// Bir duvarın boyunu değiştirirken karşı taraftaki köşeleri birlikte kaydır
+function duvarAyarla(i, yeni) {
+  const a = koseler[i], b = koseler[(i + 1) % koseler.length];
+  const eski = uzunluk(a, b);
+  const ux = (b.x - a.x) / eski, uz = (b.z - a.z) / eski;
+  const izdusum = p => (p.x - a.x) * ux + (p.z - a.z) * uz;
+  const fark = yeni - eski;
+  koseler = koseler.map(p => izdusum(p) > eski / 2
+    ? { x: p.x + ux * fark, z: p.z + uz * fark } : p);
+}
+
+/* ---------- 3D oda görünümü ---------- */
+let cizici, sahne, goz, kontrol, grup;
+
+function gorunumKur() {
+  const kutu = $('gorunum');
+  cizici = new THREE.WebGLRenderer({ antialias: true });
+  cizici.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  cizici.setSize(kutu.clientWidth, kutu.clientHeight);
+  kutu.append(cizici.domElement);
+  sahne = new THREE.Scene();
+  sahne.background = new THREE.Color(0xe9e4dc);
+  goz = new THREE.PerspectiveCamera(50, kutu.clientWidth / kutu.clientHeight, 0.1, 200);
+  kontrol = new OrbitControls(goz, cizici.domElement);
+  kontrol.addEventListener('change', ciz);
+}
+
+const ciz = () => cizici.render(sahne, goz);
+
+function etiket(metin) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  g.fillStyle = '#222';
+  g.beginPath(); g.arc(32, 32, 30, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#fff';
+  g.font = 'bold 34px sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(metin, 32, 34);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
+  s.scale.set(0.3, 0.3, 1);
+  return s;
+}
+
+function odaCiz(kamerayiAyarla) {
+  if (grup) sahne.remove(grup);
+  grup = new THREE.Group();
+  const mx = koseler.reduce((t, p) => t + p.x, 0) / koseler.length;
+  const mz = koseler.reduce((t, p) => t + p.z, 0) / koseler.length;
+  const p = koseler.map(k => ({ x: k.x - mx, z: k.z - mz }));
+
+  const sekil = new THREE.Shape(p.map(k => new THREE.Vector2(k.x, -k.z)));
+  grup.add(new THREE.Mesh(
+    new THREE.ShapeGeometry(sekil).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0xc49a6c, side: THREE.DoubleSide })));
+
+  p.forEach((a, i) => {
+    const b = p[(i + 1) % p.length];
+    const duvar = new THREE.Mesh(
+      new THREE.PlaneGeometry(uzunluk(a, b), tavan),
+      new THREE.MeshBasicMaterial({ color: i % 2 ? 0x9fb3ad : 0xb7c7c2, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false }));
+    duvar.position.set((a.x + b.x) / 2, tavan / 2, (a.z + b.z) / 2);
+    duvar.rotation.y = -Math.atan2(b.z - a.z, b.x - a.x);
+    const kenar = new THREE.LineSegments(new THREE.EdgesGeometry(duvar.geometry),
+      new THREE.LineBasicMaterial({ color: 0x46625a }));
+    duvar.add(kenar);
+    const no = etiket(String(i + 1));
+    no.position.set(duvar.position.x, 0.15, duvar.position.z);
+    grup.add(duvar, no);
+  });
+  sahne.add(grup);
+
+  if (kamerayiAyarla) {
+    const r = Math.max(2, ...p.map(k => Math.hypot(k.x, k.z)));
+    goz.position.set(0, r * 3, r * 2.4);
+    kontrol.target.set(0, 0, 0);
+    kontrol.update();
+  }
+  ciz();
+  $('alan').textContent = 'Zemin: ' + alan(koseler).toFixed(1).replace('.', ',') + ' m²';
+}
+
+function duvarListesi() {
+  $('duvarlar').replaceChildren(...koseler.flatMap((a, i) => {
+    const et = document.createElement('label');
+    et.textContent = 'Duvar ' + (i + 1);
+    const gir = document.createElement('input');
+    gir.type = 'number';
+    gir.inputMode = 'numeric';
+    gir.value = cm(uzunluk(a, koseler[(i + 1) % koseler.length]));
+    gir.addEventListener('change', () => {
+      const v = Number(gir.value);
+      if (v >= 10 && v <= 3000) { duvarAyarla(i, v / 100); odaCiz(false); }
+      duvarListesi();
+    });
+    return [et, gir];
+  }));
+}
+
+function odaGoster() {
+  $('giris').hidden = true;
+  $('oda').hidden = false;
+  if (!cizici) gorunumKur();
+  $('tavan').value = cm(tavan);
+  $('durum').textContent = kesisiyor(koseler)
+    ? 'Duvarlar birbirini kesiyor. Köşelere sırayla dokunarak yeniden ölç.' : '';
+  odaCiz(true);
+  duvarListesi();
+}
+
+/* ---------- Kamerayla ölçme ---------- */
+let arCizici, arSahne, halka, noktalar, session, hitSource, zemin = false;
+
+function arKur() {
+  arCizici = new THREE.WebGLRenderer({ alpha: true, antialias: false, powerPreference: 'high-performance' });
+  arCizici.setPixelRatio(1);
+  arCizici.xr.enabled = true;
+  arCizici.xr.setFramebufferScaleFactor(0.6);
+  arCizici.xr.setReferenceSpaceType('local');
+  arSahne = new THREE.Scene();
+  halka = new THREE.Mesh(
+    new THREE.RingGeometry(0.06, 0.08, 32).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  halka.matrixAutoUpdate = false;
+  halka.visible = false;
+  noktalar = new THREE.Group();
+  arSahne.add(halka, noktalar);
+}
+
+let olculen = [];
+
+function isaretleriCiz() {
+  noktalar.clear();
+  olculen.forEach((k, i) => {
+    const n = new THREE.Mesh(new THREE.SphereGeometry(0.04, 12, 8),
+      new THREE.MeshBasicMaterial({ color: 0x2fe0b0 }));
+    n.position.set(k.x, k.y, k.z);
+    noktalar.add(n);
+    if (i) {
+      const o = olculen[i - 1];
+      noktalar.add(new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(o.x, o.y, o.z), n.position]),
+        new THREE.LineBasicMaterial({ color: 0x2fe0b0 })));
+    }
+  });
+  const n = olculen.length;
+  $('ipucu').textContent = n === 0 ? 'Halka bir köşedeyken ekrana dokun'
+    : n === 1 ? '1. köşe tamam. Sıradaki köşeye dokun.'
+    : n + ' köşe. Son duvar: ' + cm(uzunluk(olculen[n - 2], olculen[n - 1])) + ' cm' +
+      (n >= 3 ? '. Bütün köşeler bittiyse Bitir.' : '');
+}
+
+function koseEkle() {
+  if (!zemin) return;
+  const v = new THREE.Vector3().setFromMatrixPosition(halka.matrix);
+  if (olculen.some(k => uzunluk(k, v) < 0.15)) return;
+  olculen.push({ x: v.x, y: v.y, z: v.z });
+  isaretleriCiz();
+}
+
+async function olc() {
+  if (!navigator.xr) {
+    $('mesaj').textContent = 'Bu tarayıcı AR desteklemiyor. Chrome ile aç.';
+    return;
+  }
+  try {
+    if (!arCizici) arKur();
+    session = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['hit-test', 'dom-overlay'],
+      domOverlay: { root: $('ar') }
+    });
+    olculen = [];
+    isaretleriCiz();
+    $('ar').hidden = false;
+    session.addEventListener('end', () => {
+      $('ar').hidden = true;
+      halka.visible = false;
+      zemin = false;
+      hitSource = null;
+      session = null;
+      arCizici.setAnimationLoop(null);
+    });
+    session.addEventListener('select', koseEkle);
+    await arCizici.xr.setSession(session);
+    const viewer = await session.requestReferenceSpace('viewer');
+    hitSource = await session.requestHitTestSource({ space: viewer });
+    const kamera = new THREE.PerspectiveCamera();
+    arCizici.setAnimationLoop((zaman, frame) => {
+      if (frame && hitSource) {
+        const sonuc = frame.getHitTestResults(hitSource)[0];
+        zemin = halka.visible = !!sonuc;
+        if (sonuc) halka.matrix.fromArray(sonuc.getPose(arCizici.xr.getReferenceSpace()).transform.matrix);
+      }
+      arCizici.render(arSahne, kamera);
+    });
+  } catch (hata) {
+    $('mesaj').textContent = 'AR açılamadı: ' + hata.message;
+    if (session) session.end();
+  }
+}
+
+/* ---------- Düğmeler ---------- */
+function kayitOku() {
+  try {
+    const k = JSON.parse(localStorage.getItem(ANAHTAR));
+    return k && k.koseler.length >= 3 ? k : null;
+  } catch { return null; }
+}
+
+$('ac').hidden = !kayitOku();
+$('olc').addEventListener('click', olc);
+$('dugmeler').addEventListener('beforexrselect', e => e.preventDefault());
+$('geri').addEventListener('click', () => { olculen.pop(); isaretleriCiz(); });
+$('cik').addEventListener('click', () => session && session.end());
+$('bitir').addEventListener('click', async () => {
+  if (olculen.length < 3) {
+    $('ipucu').textContent = 'En az 3 köşe gerekli';
+    return;
+  }
+  koseler = olculen.map(({ x, z }) => ({ x, z }));
+  await session.end();
+  odaGoster();
+});
+$('elle').addEventListener('click', () => {
+  const g = Number($('gen').value) / 100, u = Number($('uz').value) / 100;
+  if (!(g >= 0.5 && u >= 0.5 && g <= 30 && u <= 30)) {
+    $('mesaj').textContent = 'Ölçüler 50 ile 3000 cm arasında olmalı.';
+    return;
+  }
+  koseler = [{ x: 0, z: 0 }, { x: g, z: 0 }, { x: g, z: u }, { x: 0, z: u }];
+  odaGoster();
+});
+$('ac').addEventListener('click', () => {
+  const k = kayitOku();
+  if (!k) return;
+  koseler = k.koseler;
+  tavan = k.tavan;
+  odaGoster();
+});
+$('tavan').addEventListener('change', () => {
+  const v = Number($('tavan').value);
+  if (v >= 150 && v <= 600) { tavan = v / 100; odaCiz(false); }
+  $('tavan').value = cm(tavan);
+});
+$('kaydet').addEventListener('click', () => {
+  try {
+    localStorage.setItem(ANAHTAR, JSON.stringify({ koseler, tavan }));
+    $('durum').textContent = 'Kaydedildi (bu telefonda, bu tarayıcıda).';
+  } catch {
+    $('durum').textContent = 'Kaydedilemedi.';
+  }
+});
+$('yeni').addEventListener('click', () => location.reload());
+</script>
+</body>
+</html>
